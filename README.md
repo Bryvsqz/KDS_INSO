@@ -112,3 +112,9 @@ npx.cmd vercel --prod
 3. Comparte el enlace y los PIN de los roles que quieres que prueben. Entrega el de administración solo a quien vaya a probar ese módulo. Si Vercel muestra su propia pantalla de acceso a los invitados, revisa **Settings → Deployment Protection** para ese proyecto de pruebas. [Protección de despliegues](https://vercel.com/docs/deployment-protection)
 
 La instalación de Vercel consulta las actualizaciones cada dos segundos. La instalación local usa WebSocket. Supabase conserva sesiones, reservas y pagos aunque dos peticiones seguidas lleguen a instancias diferentes.
+
+### Actualizaciones desde GitHub
+
+El proyecto de pruebas de Vercel está vinculado al [repositorio del KDS](https://github.com/Bryvsqz/kds-pruebas). Cuando un cambio llega a `main`, Vercel publica una nueva versión en el [sitio de pruebas](https://kds-pruebas.vercel.app/).
+
+Si un cambio añade una migración, aplícala a la base de pruebas antes de publicar el código que la necesita. El despliegue de Vercel compila el código y conserva las variables de entorno configuradas en el proyecto.
