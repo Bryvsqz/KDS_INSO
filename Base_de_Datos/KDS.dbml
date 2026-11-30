@@ -1,0 +1,336 @@
+Project kds {
+  database_type: 'PostgreSQL'
+  Note: '''
+  Sección 3.6 del informe INSO_Proyecto_S11. Modelo relacional del sistema de gestión de mesas y comandas.
+  Fuentes: reglas de negocio, casos de uso, diagramas de secuencia de la sección 3.3 y clases de la sección 3.5.
+  Las claves, relaciones y checks se declaran en DBML. KDS.sql implementa el índice parcial y los triggers; las notas indican las reglas que se validan al confirmar y las tareas a cargo del servidor.
+  '''
+}
+
+Enum kds.estado_mesa {
+  LIBRE
+  CON_PEDIDO_EN_COCINA
+  PEDIDO_LISTO
+  ATENDIDA
+  CUENTA_SOLICITADA
+}
+
+Enum kds.estado_cuenta {
+  GENERADA
+  PAGADA
+}
+
+Enum kds.canal_pedido {
+  SALON
+  PARA_LLEVAR
+  DELIVERY
+}
+
+Enum kds.estado_preparacion {
+  EN_COLA
+  PARCIALMENTE_LISTO
+  LISTO
+  SERVIDO
+  CANCELADO
+}
+
+Enum kds.estado_item {
+  PENDIENTE
+  LISTO
+  CANCELADO
+}
+
+Enum kds.metodo_pago {
+  POS
+  EFECTIVO
+}
+
+Enum kds.rol_usuario {
+  MESERO
+  COCINERO
+  CAJERO
+  ADMINISTRADOR
+}
+
+// Salón
+
+Table kds.mesa {
+  id bigint [pk, increment]
+  numero integer [not null, unique]
+  capacidad integer [not null, check: `capacidad > 0`]
+  activa boolean [not null, default: true]
+  estado kds.estado_mesa [not null, default: 'LIBRE']
+
+  checks {
+    `activa OR estado = 'LIBRE'` [name: 'mesa_inactiva_libre']
+  }
+
+  Note: '''
+  RN-13, RN-14 y CUS-21. Solo se desactiva una mesa libre. El servidor actualiza el estado en la misma transacción y PostgreSQL lo verifica al confirmar.
+  Tiene prioridad la cuenta generada sin pagar. En su ausencia, se consideran los pedidos activos de la atención abierta: en cocina si alguno está en cola o parcialmente listo, lista si alguno está listo, atendida si todos se sirvieron y libre cuando no quedan pedidos activos.
+  '''
+}
+
+Table kds.atencion_salon {
+  id bigint [pk, increment]
+  mesa_id bigint [not null]
+  inicio timestamptz [not null]
+  fin timestamptz [note: 'NULL mientras la atención esté abierta.']
+
+  checks {
+    `fin IS NULL OR fin >= inicio` [name: 'atencion_fechas_validas']
+  }
+
+  Note: '''
+  CUS-02, CUS-05 y CUS-06. Se abre con el primer pedido de la visita. Se cierra al pagar la cuenta o al quedar todos los pedidos cancelados y sin cuenta pendiente.
+  En PostgreSQL, un índice único parcial sobre mesa_id con fin IS NULL garantiza como máximo una atención abierta por mesa. La consulta de preparación toma los pedidos no cancelados de la atención abierta y excluye los de cuentas pagadas.
+  '''
+}
+
+Table kds.cuenta {
+  id bigint [pk, increment]
+  atencion_salon_id bigint [not null, unique]
+  estado kds.estado_cuenta [not null, default: 'GENERADA']
+  total numeric(12,2) [not null, check: `total > 0`]
+  hora_generacion timestamptz [not null]
+
+  indexes {
+    (id, atencion_salon_id) [unique, name: 'cuenta_id_atencion_unicos', note: 'Permite exigir que el pedido y su cuenta correspondan a la misma atención.']
+  }
+
+  Note: '''
+  RN-11, RN-17 y CUS-07. Se genera desde Atendida, con todos los pedidos activos de esa visita servidos. Consolida sus ítems no cancelados y devuelve la cuenta existente en un reintento. La hora de pago se consulta en pago.fecha_hora.
+  PostgreSQL comprueba al confirmar que la cuenta reúne los pedidos activos servidos, que el total coincide con sus ítems y que PAGADA corresponde a un pago y a una atención cerrada.
+  '''
+}
+
+// Pedidos y cocina
+
+Table kds.pedido {
+  id bigint [pk, increment]
+  numero bigint [not null, unique, increment]
+  canal kds.canal_pedido [not null]
+  estado kds.estado_preparacion [not null, default: 'EN_COLA']
+  atencion_salon_id bigint
+  cuenta_id bigint [note: 'Se asigna cuando el pedido servido queda incluido en la cuenta de su atención.']
+  hora_registro timestamptz [not null]
+  hora_envio timestamptz [not null]
+  hora_listo timestamptz
+  hora_servido timestamptz
+  alias_cliente text [note: 'Solo para llevar. PostgreSQL exige un alias no vacío al insertar y admite NULL al anonimizarlo.']
+  plataforma text
+  codigo_app text
+  total_registrado numeric(12,2) [note: 'Solo delivery. Total calculado desde los ítems al registrar.']
+
+  indexes {
+    (atencion_salon_id, estado) [name: 'pedido_por_atencion_estado']
+    (cuenta_id, atencion_salon_id) [name: 'pedido_por_cuenta_atencion']
+  }
+
+  checks {
+    `(canal = 'SALON' AND atencion_salon_id IS NOT NULL) OR (canal <> 'SALON' AND atencion_salon_id IS NULL AND cuenta_id IS NULL)` [name: 'pedido_atencion_segun_canal']
+    `cuenta_id IS NULL OR estado = 'SERVIDO'` [name: 'pedido_contabilizado_esta_servido']
+    `canal = 'SALON' OR estado NOT IN ('SERVIDO', 'CANCELADO')` [name: 'pedido_estado_segun_canal']
+    `alias_cliente IS NULL OR (canal = 'PARA_LLEVAR' AND alias_cliente ~ '[^[:space:]]')` [name: 'pedido_alias_solo_para_llevar']
+    `(canal = 'DELIVERY' AND plataforma IS NOT NULL AND btrim(plataforma) <> '' AND codigo_app IS NOT NULL AND btrim(codigo_app) <> '' AND total_registrado IS NOT NULL AND total_registrado > 0) OR (canal <> 'DELIVERY' AND plataforma IS NULL AND codigo_app IS NULL AND total_registrado IS NULL)` [name: 'pedido_datos_delivery']
+    `(estado IN ('LISTO', 'SERVIDO')) = (hora_listo IS NOT NULL)` [name: 'pedido_hora_listo_segun_estado']
+    `(estado = 'SERVIDO') = (hora_servido IS NOT NULL)` [name: 'pedido_hora_servido_segun_estado']
+    `canal = 'PARA_LLEVAR' OR hora_envio = hora_registro` [name: 'pedido_hora_envio_segun_canal']
+    `hora_listo IS NULL OR hora_listo >= hora_envio` [name: 'pedido_listo_despues_de_envio']
+    `hora_servido IS NULL OR hora_servido >= hora_listo` [name: 'pedido_servido_despues_de_listo']
+  }
+
+  Note: '''
+  CUS-02. Al confirmar, validar mesa, ítems y carta. Guardar el pedido numerado con sus ítems pendientes, actualizar la mesa y registrar la auditoría antes de propagar el cambio.
+  CUS-06. Solo un pedido de salón Listo pasa a Servido. Guarda su hora de servicio y recalcula la mesa con los pedidos activos de esa visita. Un pedido ya servido no sufre otro cambio.
+  CUS-08, CUS-13 y CUS-14. Para llevar se registra tras el cobro. Delivery llega pagado externamente. Para llevar usa la hora del pago como hora de envío; salón y delivery usan la hora de registro.
+  PostgreSQL exige al menos un ítem, comprueba el estado de preparación según sus ítems y verifica el importe de para llevar y delivery al confirmar.
+  RN-21. CapturaPedido y LineaCapturaPedido son temporales mientras se arma y valida el pedido. No aparecen en cocina, consultas ni reportes.
+  RN-23 y CUS-16. Los pedidos de caja son vigentes durante la preparación y hasta 60 minutos desde hora_listo. Una tarea programada anonimiza el alias de para llevar aunque nadie abra la consulta. El pedido permanece en el historial.
+  CUS-23. Reportes en hora de Lima (America/Lima): ventas locales por pago.fecha_hora y delivery por hora_registro, reportado aparte. Tiempos de preparación por hora_listo, desde hora_envio. Pedidos por canal por hora_envio. Se excluyen cancelados y borradores. Los reportes identifican pedidos por número y excluyen el alias.
+  '''
+}
+
+Table kds.item_pedido {
+  id bigint [pk, increment]
+  pedido_id bigint [not null]
+  plato_id bigint [not null]
+  estacion_cocina_id bigint [not null, note: 'Estación de envío del ítem, independiente de la asignación vigente del plato.']
+  cantidad integer [not null, check: `cantidad > 0`]
+  precio_unitario_registrado numeric(12,2) [not null, check: `precio_unitario_registrado > 0`]
+  estado kds.estado_item [not null, default: 'PENDIENTE']
+  hora_envio timestamptz [not null]
+  hora_listo timestamptz
+
+  indexes {
+    pedido_id [name: 'item_por_pedido']
+    (estacion_cocina_id, estado, hora_envio) [name: 'item_cola_estacion']
+  }
+
+  checks {
+    `(estado = 'LISTO') = (hora_listo IS NOT NULL)` [name: 'item_hora_listo_segun_estado']
+    `hora_listo IS NULL OR hora_listo >= hora_envio` [name: 'item_listo_despues_de_envio']
+  }
+
+  Note: '''
+  RN-03, RN-06 y RN-20. PostgreSQL conserva el pedido, el plato, el precio, la estación y la hora de envío registrados en el ítem. La cola consulta ítems pendientes de la estación: primero para llevar y delivery, luego salón; dentro de cada grupo se ordena por hora de envío.
+  CUS-03, CUS-04 y CUS-05. Consultar preparación es de solo lectura. La edición o cancelación exige un ítem de salón pendiente y debe revalidarse al guardar. Al reconectar se recupera el estado vigente en hasta 5 segundos.
+  CUS-10. Marcar Listo exige un ítem pendiente de la estación. Guardar su hora, recalcular el pedido excluyendo cancelados y recalcular la mesa solo en salón. Si el ítem ya fue cancelado o está listo, se refresca la cola. Auditar antes de propagar la actualización.
+  '''
+}
+
+Table kds.categoria {
+  id bigint [pk, increment]
+  nombre text [not null, unique]
+  activa boolean [not null, default: true]
+
+  Note: 'CUS-19. Una categoría con platos activos no puede desactivarse.'
+}
+
+Table kds.plato {
+  id bigint [pk, increment]
+  categoria_id bigint [not null]
+  estacion_cocina_id bigint [note: 'Asignación vigente; puede estar pendiente después del alta.']
+  nombre text [not null]
+  precio_vigente numeric(12,2) [not null, check: `precio_vigente > 0`]
+  activo boolean [not null, default: true]
+  disponible boolean [not null]
+
+  Note: 'RN-19 y CUS-12, CUS-19, CUS-20. Un plato se puede pedir si está activo, disponible, en una categoría activa y asignado a una estación activa.'
+}
+
+Table kds.estacion_cocina {
+  id bigint [pk, increment]
+  nombre text [not null, unique]
+  activa boolean [not null, default: true]
+
+  Note: 'RN-19 y CUS-22. Impedir la desactivación si existen ítems pendientes, platos asignados o un cobro para llevar en curso que usa la estación validada.'
+}
+
+// Caja
+
+Table kds.pago {
+  id bigint [pk, increment]
+  cuenta_id bigint [unique]
+  pedido_id bigint [unique, note: 'Solo pedidos para llevar. Se valida el canal al registrar el pago.']
+  operador_id bigint [not null]
+  cierre_caja_id bigint
+  metodo kds.metodo_pago [not null]
+  total numeric(12,2) [not null, check: `total > 0`]
+  monto_recibido numeric(12,2)
+  vuelto numeric(12,2)
+  fecha_hora timestamptz [not null]
+  referencia_captura text [unique, note: 'Identifica el cobro de un borrador para llevar en un reintento.']
+
+  indexes {
+    (cierre_caja_id, fecha_hora) [name: 'pago_por_cierre_fecha']
+  }
+
+  checks {
+    `(cuenta_id IS NOT NULL AND pedido_id IS NULL AND referencia_captura IS NULL) OR (cuenta_id IS NULL AND pedido_id IS NOT NULL AND referencia_captura IS NOT NULL AND btrim(referencia_captura) <> '')` [name: 'pago_origen_exclusivo']
+    `(metodo = 'POS' AND monto_recibido IS NULL AND vuelto IS NULL) OR (metodo = 'EFECTIVO' AND monto_recibido IS NOT NULL AND vuelto IS NOT NULL AND monto_recibido >= total AND vuelto = monto_recibido - total)` [name: 'pago_montos_segun_metodo']
+  }
+
+  Note: '''
+  RN-12 y CUS-08. El mesero registra POS de salón. El cajero registra POS de para llevar y efectivo de ambos orígenes. El POS aprueba el cobro fuera del KDS.
+  CUS-08 y CUS-14. Buscar por cuenta o por referencia de captura. Si ya existe, devolver el pago y su comprobante. Para llevar: guardar pedido, ítems, pago y comprobante en una transacción y publicar la actualización una vez confirmada. En salón, guardar pago y comprobante, cerrar la atención y liberar la mesa en la misma transacción.
+  RN-18. Delivery se paga externamente y queda fuera de pago y del cierre de caja. PostgreSQL comprueba el rol activo del operador al registrar el pago. El servidor vincula el operador con la sesión autenticada.
+  '''
+}
+
+Table kds.comprobante {
+  numero bigint [pk, increment]
+  pago_id bigint [not null, unique]
+  fecha_hora timestamptz [not null]
+
+  Note: 'CUS-15. Comprobante simulado con número correlativo. Su detalle usa el pago y los ítems no cancelados de la cuenta o del pedido para llevar, con sus precios registrados. El alias queda fuera del comprobante.'
+}
+
+Table kds.cierre_caja {
+  id bigint [pk, increment]
+  cajero_id bigint [not null]
+  hora_corte timestamptz [not null]
+  fecha_hora timestamptz [not null]
+  total_efectivo numeric(12,2) [not null, check: `total_efectivo >= 0`]
+  total_pos numeric(12,2) [not null, check: `total_pos >= 0`]
+
+  checks {
+    `fecha_hora >= hora_corte` [name: 'cierre_fecha_despues_del_corte']
+  }
+
+  Note: '''
+  CUS-17. El resumen previo es temporal y fija los pagos locales pendientes hasta el corte. El servidor comprueba el mismo conjunto y lo asigna al cierre en una transacción. Si otro cierre ya tomó un pago, recalcula y solicita nueva confirmación. PostgreSQL comprueba el rol del cajero, la hora de corte y los totales por método. Se admite un cierre sin pagos con totales en cero.
+  Los datos del cierre y sus pagos quedan fijos al confirmarlo.
+  '''
+}
+
+// Acceso y auditoría
+
+Table kds.usuario {
+  id bigint [pk, increment]
+  nombre text [not null]
+  activo boolean [not null, default: true]
+  rol kds.rol_usuario [not null]
+  hash_pin text [not null]
+  salt_pin text [not null]
+
+  Note: 'CUS-18 y RNF-08, RNF-09, RNF-18, RNF-19. Verificar el PIN de seis dígitos mediante derivación lenta con salt. La verificación de unicidad incluye usuarios activos e inactivos. Mantener al menos un administrador activo y aplicar permisos del rol en el servidor.'
+}
+
+Table kds.pantalla {
+  id text [pk]
+  fallos_consecutivos integer [not null, default: 0, check: `fallos_consecutivos >= 0`]
+  bloqueada_hasta timestamptz
+
+  Note: 'CUS-24 y RNF-16. Cinco intentos fallidos consecutivos bloquean la pantalla durante cinco minutos. El acceso exitoso reinicia el contador.'
+}
+
+Table kds.sesion {
+  id bigint [pk, increment]
+  usuario_id bigint [not null]
+  pantalla_id text [not null]
+  inicio timestamptz [not null]
+  ultima_actividad timestamptz [not null]
+  fin timestamptz
+
+  checks {
+    `ultima_actividad >= inicio AND (fin IS NULL OR fin >= ultima_actividad)` [name: 'sesion_fechas_validas']
+  }
+
+  Note: 'CUS-24, CUS-25 y RNF-17. Finalizar con cierre manual confirmado o al cumplir quince minutos de inactividad.'
+}
+
+Table kds.registro_auditoria {
+  id bigint [pk, increment]
+  usuario_id bigint [note: 'Puede faltar si el intento de acceso no identifica a un usuario.']
+  pantalla_id text [note: 'Obligatoria para intentos fallidos de inicio de sesión.']
+  fecha_hora timestamptz [not null]
+  accion text [not null]
+  resultado text [not null]
+
+  indexes {
+    fecha_hora [name: 'auditoria_por_fecha']
+  }
+
+  Note: 'RNF-10 y RNF-20. Conservar los sellos por al menos seis meses. Registrar cambios de estado, pagos, gestiones administrativas e intentos de acceso. Cada intento fallido identifica la pantalla y su fecha y hora.'
+}
+
+Ref atencion_mesa: kds.atencion_salon.mesa_id ?> kds.mesa.id [delete: restrict]
+Ref cuenta_atencion: kds.atencion_salon.id -? kds.cuenta.atencion_salon_id [delete: restrict]
+Ref pedido_atencion: kds.pedido.atencion_salon_id >? kds.atencion_salon.id [delete: restrict]
+Ref pedido_cuenta: kds.pedido.(cuenta_id, atencion_salon_id) >? kds.cuenta.(id, atencion_salon_id) [delete: restrict]
+Ref item_pedido: kds.item_pedido.pedido_id > kds.pedido.id [delete: restrict]
+Ref item_plato: kds.item_pedido.plato_id ?> kds.plato.id [delete: restrict]
+Ref item_estacion: kds.item_pedido.estacion_cocina_id ?> kds.estacion_cocina.id [delete: restrict]
+Ref plato_categoria: kds.plato.categoria_id ?> kds.categoria.id [delete: restrict]
+Ref plato_estacion: kds.plato.estacion_cocina_id ?>? kds.estacion_cocina.id [delete: restrict]
+Ref pago_cuenta: kds.cuenta.id ?-? kds.pago.cuenta_id [delete: restrict]
+Ref pago_pedido: kds.pedido.id ?-? kds.pago.pedido_id [delete: restrict]
+Ref pago_operador: kds.pago.operador_id ?> kds.usuario.id [delete: restrict]
+Ref pago_cierre: kds.pago.cierre_caja_id ?>? kds.cierre_caja.id [delete: restrict]
+Ref comprobante_pago: kds.pago.id - kds.comprobante.pago_id [delete: restrict]
+Ref cierre_cajero: kds.cierre_caja.cajero_id ?> kds.usuario.id [delete: restrict]
+Ref sesion_usuario: kds.sesion.usuario_id ?> kds.usuario.id [delete: restrict]
+Ref sesion_pantalla: kds.sesion.pantalla_id ?> kds.pantalla.id [delete: restrict]
+Ref auditoria_usuario: kds.registro_auditoria.usuario_id ?>? kds.usuario.id [delete: restrict]
+Ref auditoria_pantalla: kds.registro_auditoria.pantalla_id ?>? kds.pantalla.id [delete: restrict]

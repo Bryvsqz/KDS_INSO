@@ -1,0 +1,8 @@
+.kds/
+.env
+.env.*
+node_modules/
+dist/
+*.docx
+*.drawio
+*.log
