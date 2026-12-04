@@ -8,5 +8,10 @@
       "source": "/api/:ruta*",
       "destination": "/api/kds?__kds_ruta=:ruta*"
     }
-  ]
+  ],
+  "git": {
+    "deploymentEnabled": {
+      "portafolio-kds": false
+    }
+  }
 }
