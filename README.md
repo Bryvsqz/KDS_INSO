@@ -1,42 +1,73 @@
-# KDS para restaurantes
+# KDS académico para restaurantes
 
-Sistema de pantallas de cocina (KDS) que conecta **salón → cocina → caja**. El personal registra comandas por mesa, cocina organiza la preparación por estación y caja cierra la cuenta. Administración gestiona la carta, las mesas y las estaciones, y consulta reportes de ventas y tiempos de preparación.
+## ¿Qué problema resuelve?
 
-## Qué hace
+Cuando salón, cocina y caja trabajan por separado, es difícil saber qué falta preparar, qué mesa está lista y qué cuenta sigue abierta. Este sistema de pantallas de cocina (KDS) reúne esos estados en un flujo compartido: desde que se registra la comanda hasta que se cobra.
 
-- **Salón:** registra comandas, cambia ítems pendientes y consulta el estado del pedido.
-- **Cocina:** recibe los ítems en la cola de su estación y marca cuáles están listos.
-- **Caja:** registra cobros de salón, para llevar y delivery. El flujo de demostración usa un POS simulado; no procesa pagos reales.
-- **Administración:** configura el servicio y consulta indicadores de ventas, pedidos y preparación.
+## ¿Qué hace?
 
-## Cómo está construido
+- **Salón:** registra comandas por mesa, modifica ítems pendientes, consulta el avance y genera la cuenta.
+- **Cocina:** organiza los ítems por estación y prioridad, y marca cada preparación como lista.
+- **Caja:** cobra cuentas de salón en efectivo y gestiona pedidos para llevar o delivery.
+- **Administración:** configura carta, mesas y estaciones, y revisa reportes de ventas y preparación.
 
-| Componente | Responsabilidad |
-| --- | --- |
-| [Interfaz web](src/web) | React y TypeScript. Cada rol ve su propia pantalla. En local, un aviso por WebSocket hace que la pantalla consulte el estado actualizado. |
-| [API HTTP](src/server/http.ts) | Node.js y Express. Valida entradas, comprueba la sesión y aplica permisos por rol. |
-| [Aplicación](src/server/aplicacion) y [dominio](src/server/dominio) | Separan los casos de uso de las reglas sobre comandas, estados e importes. |
-| [Persistencia](src/server/postgres.ts) y [esquema](Base_de_Datos/KDS.sql) | PostgreSQL guarda cada operación en una transacción; el esquema y las migraciones mantienen las reglas de consistencia. |
+## ¿Cuál fue mi participación?
 
-Al [registrar una comanda](src/server/aplicacion/comandas.ts), la API comprueba la mesa y la carta. PostgreSQL guarda los ítems y actualiza el estado en una sola transacción. Solo después de confirmar se notifica el cambio a cocina. Las referencias de las operaciones permiten reintentar sin duplicar comandas ni comprobantes. La variante de Vercel consulta cambios periódicamente en vez de utilizar WebSocket.
+Coordiné el equipo: organicé y delegué actividades y expliqué a mis compañeros cómo debía funcionar cada parte para que el flujo completo encajara. Me enfoqué en distribuir la responsabilidad y en que cada integrante entendiera cómo su tarea se conectaba con las demás.
 
-## Demo local
+## ¿Con qué se construyó?
 
-Requiere Node.js 24 o posterior. Desde la raíz del repositorio:
+**React, TypeScript y Vite** en la interfaz; **Node.js, Express y Zod** en la API; **PostgreSQL** en la persistencia. En local, WebSocket notifica cambios tras confirmar la transacción. En Vercel, la aplicación consulta el estado periódicamente. Los identificadores de operación permiten reintentar sin duplicar comandas ni comprobantes.
+
+Usé IA como apoyo para definir requisitos, diseñar diagramas e interfaces, implementar y entender configuraciones. Revisé y probé de forma iterativa los cambios sugeridos.
+
+## ¿Cómo se ve?
+
+Flujo real de la aplicación en una sesión local con datos ficticios.
+
+**Salón · Nueva comanda**
+
+![Comanda de la mesa 03 con un plato seleccionado](docs/capturas/salon.png)
+
+<details>
+<summary>Ver cocina y el comprobante de caja</summary>
+
+**Cocina · Cola de Parrilla**
+
+![Comanda de la mesa 03 en la cola de Parrilla](docs/capturas/cocina.png)
+
+**Caja · Comprobante de pago en efectivo**
+
+![Comprobante de efectivo con el total y el vuelto](docs/capturas/caja.png)
+
+</details>
+
+## ¿Cómo se prueba?
+
+Desde la raíz del repositorio, con **Node.js 24 o posterior**:
 
 ```sh
 npm ci
-npm run presentacion
+npm run presentacion -- --nueva
 ```
 
-Abre [localhost:4173](http://localhost:4173). La demo inicia PostgreSQL en un perfil separado del modo operativo, incluye mesas, carta y estaciones ficticias, y muestra en la terminal los PIN de prueba de cada rol. Para arrancar con una base operativa local en lugar de los datos de demo, usa `npm run local`.
+Abre [localhost:4173](http://localhost:4173). La terminal muestra los PIN de los roles de prueba. El comando arranca PostgreSQL local y crea un perfil nuevo con una carta, mesas y usuarios ficticios. No procesa pagos reales.
 
-## Pruebas
+Para reproducir el flujo de las capturas, envía una comanda desde Salón, marca el plato como listo en Cocina y luego como servido en Salón. Genera la cuenta y regístrala en efectivo desde Caja.
 
 ```sh
-npm run build
 npm test
 npm run test:postgres
 ```
 
-La [suite](tests) cubre las reglas de pedidos y cobros, permisos por rol, reintentos y recuperación tras reinicio. Las pruebas de integración incluyen PostgreSQL nativo y un escenario de sincronización de 20 terminales con 50 pedidos activos.
+La suite cubre reglas de pedidos y cobros, permisos, reintentos y un escenario controlado de sincronización con 20 terminales y 50 pedidos activos.
+
+## ¿En qué estado está?
+
+Prototipo académico desarrollado en equipo, con demo local y pruebas automatizadas. No se presenta como un sistema validado durante el servicio de un restaurante.
+
+## ¿Qué mejoraría?
+
+1. Hacer un ensayo con dispositivos reales en los tres roles y medir cuánto tarda una comanda en pasar de salón a cocina y luego a caja.
+2. Simular cortes de Wi-Fi durante el servicio y mostrar con claridad cuándo el estado que se ve en pantalla está desactualizado.
+3. Añadir una exportación del cierre de caja, desglosada por canal y medio de pago, para facilitar la conciliación.
