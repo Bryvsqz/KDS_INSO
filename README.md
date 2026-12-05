@@ -51,9 +51,3 @@ npm run test:postgres
 ```
 
 La suite cubre reglas de pedidos y cobros, permisos, reintentos y un escenario controlado de sincronización con 20 terminales y 50 pedidos activos.
-
-## Próximos pasos
-
-1. Ensayar con dispositivos reales en los tres roles y medir el tiempo de paso de salón a cocina y a caja.
-2. Simular cortes de Wi-Fi durante el servicio y distinguir con claridad el estado desactualizado del sincronizado.
-3. Exportar el cierre de caja por canal y medio de pago para facilitar la conciliación.
